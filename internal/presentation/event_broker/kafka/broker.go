@@ -76,7 +76,15 @@ func (b *broker) RunPullConsumer(ctx context.Context, cfg config.PullConsumerCon
 		attempts := retryAttempt(msg.Headers)
 		payload, _, unwrapErr := commonevents.Unwrap(msg.Value)
 		if unwrapErr != nil {
-			return b.deadLetterMessage(ctx, cfg.Subject, msg, attempts, unwrapErr)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, cfg.Subject, msg, attempts, unwrapErr)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		transportkafka.Consumed(cfg.Subject, msg.Partition, msg.Offset, attempts, payload)
 		err = handler(kafkaprop.Context(ctx, msg.Headers), cfg.Subject, payload)
@@ -91,7 +99,15 @@ func (b *broker) RunPullConsumer(ctx context.Context, cfg config.PullConsumerCon
 				}
 				continue
 			}
-			return b.deadLetterMessage(ctx, cfg.Subject, msg, attempts, err)
+			if err := resilience.CommitAfterDeadLetter(ctx,
+				func(commitCtx context.Context) error {
+					return b.deadLetterMessage(commitCtx, cfg.Subject, msg, attempts, err)
+				},
+				func(commitCtx context.Context) error { return r.CommitMessages(commitCtx, msg) },
+			); err != nil {
+				return err
+			}
+			continue
 		}
 		if err != nil {
 			payload, marshalErr := resilience.MarshalDLQ(resilience.DLQRecord{OriginalKey: msg.Key, OriginalValue: msg.Value, OriginalTopic: cfg.Subject, OriginalPartition: msg.Partition, OriginalOffset: msg.Offset, Attempts: attempts, ErrorClass: fmt.Sprintf("%T", err), Error: err.Error(), FailedAt: time.Now().UTC()})
